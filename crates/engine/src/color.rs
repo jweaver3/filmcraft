@@ -59,10 +59,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("lut.remove", "Remove LUT", &[], r#"{"id":str}"#, always, remove),
         query("lut.export", "Export LUT", r#"{"lut":"lib:<id>"|"builtin:<id>","path":str,"format":"cube"|"3dl"?}"#, export),
         spec("lumetri.setInputLut", "Set Input LUT", &[], r#"{"clip":id?,"lut":"lib:<id>"|"builtin:<id>"|""?,"path":str?}"#, has_seq, |s, p| {
-            set_lut(s, p, "input_lut")
+            s.edit_group("Input LUT", |s| set_lut(s, p, "input_lut"))
         }),
         spec("lumetri.setLook", "Set Creative Look", &[], r#"{"clip":id?,"lut":"lib:<id>"|"builtin:<id>"|""?,"path":str?}"#, has_seq, |s, p| {
-            set_lut(s, p, "look_lut")
+            s.edit_group("Creative Look", |s| set_lut(s, p, "look_lut"))
         }),
         spec(
             "lumetri.applyMatch",
@@ -70,7 +70,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             &[],
             r#"{"clip":id?,"referenceTime":ticks?|"referenceFrame":n?|"referenceTimecode":str?,"faceDetection":bool=true}"#,
             has_seq,
-            apply_match,
+            |s, p| s.edit_group("Apply Match", |s| apply_match(s, p)),
         ),
         query("lumetri.exportCube", "Export .cube…", r#"{"clip":id?,"path":str,"size":n=33}"#, export_cube),
         spec(
@@ -79,7 +79,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             &[],
             r#"{"clip":id?,"section":"basic"|"creative"|"curves"|"wheels"|"hsl"|"vignette","on":bool?}"#,
             has_seq,
-            set_section,
+            |s, p| s.edit_group("Color Grading Section", |s| set_section(s, p)),
         ),
     ]
 }
@@ -204,7 +204,8 @@ fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "path": path, "size": size, "bytes": text.len(), "leftOut": left_out}))
 }
 
-/// The target clip and the index of its Color Grading effect (applying Color Grading when missing).
+/// The target clip and the index of its Color Grading effect (applying Color Grading when missing:
+/// the command runs in an `edit_group`, so that this is no undo step of its own).
 pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video));
