@@ -51,6 +51,9 @@ pub fn export(project: &Project, sequence: ItemId, opts: &OmfOptions) -> Result<
     if project.sequence(sequence).is_some_and(|q| q.video_tracks.iter().any(|t| !t.items.is_empty())) {
         report.info("video tracks are not written to OMF (audio only)");
     }
+    if doc.sources.iter().any(|s| s.channel.is_some() && s.embedded.is_none() && s.file_channels > 1) {
+        report.warn("OMF cannot name one channel of a separate sound file: clips that play one channel are exported with all of them");
+    }
     let identity =
         craft_aaf::Identity { company: "FilmCraft", product: "FilmCraft", version: env!("CARGO_PKG_VERSION"), platform: "FilmCraft", product_id: [0; 16] };
     let mut shared_report = craft_aaf::Report::default();
