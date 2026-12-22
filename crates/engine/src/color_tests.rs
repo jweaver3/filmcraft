@@ -82,11 +82,36 @@ fn import_lut_set_input_and_look_then_undo() {
     let js = serde_json::to_string(&*s.project).unwrap();
     let back: filmcraft_project::Project = serde_json::from_str(&js).unwrap();
     assert_eq!(back.luts, s.project.luts);
-    // undo the look, the section toggles and the input LUT
-    for _ in 0..4 {
+    // undo the look and the section toggles, then the input LUT with its library entry
+    for _ in 0..3 {
         s.execute("edit.undo", json!({})).unwrap();
     }
     assert_eq!(lumetri_text(&s, clip, "look_lut"), "");
+    assert_eq!(lumetri_text(&s, clip, "input_lut"), lref);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.luts.is_empty());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The commands add Color Grading to a clip without it, and import the LUT file: still one step.
+#[test]
+fn a_first_color_grading_choice_is_one_undo_step() {
+    let path = tmp("one-step.cube");
+    std::fs::write(&path, Lut::from_cube(Lut3d::from_fn(5, |c| [c[2], c[1], c[0]])).to_cube()).unwrap();
+    for (cmd, params) in [
+        ("lumetri.setInputLut", json!({"path": path})),
+        ("lumetri.setLook", json!({"path": path})),
+        ("lumetri.setSection", json!({"section": "creative", "on": false})),
+        ("lumetri.applyMatch", json!({"referenceFrame": 300})),
+    ] {
+        let mut s = demo();
+        pick_clip(&mut s);
+        let before = s.project.clone();
+        s.execute(cmd, params).unwrap();
+        assert_ne!(s.project, before, "{cmd} changes the clip");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before, "{cmd}: one Undo takes all of it back");
+    }
     let _ = std::fs::remove_file(&path);
 }
 
@@ -135,6 +160,7 @@ fn set_param_fills_in_parameters_missing_from_old_instances() {
 fn apply_match_grades_the_clip_towards_the_reference() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"})).unwrap();
     let q = s.active_sequence().unwrap();
     // reference: the middle of the last clip on V1 (a different shot)
     let other = q.video_tracks[0].items.iter().rfind(|i| i.id != clip).unwrap();
