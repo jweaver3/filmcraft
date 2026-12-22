@@ -298,3 +298,17 @@ fn unstacking_cards() {
         json!({"items": [ids[0]]})
     });
 }
+
+/// The first Color Grading command on a clip adds the effect to it, and a LUT file to the project.
+#[test]
+fn color_grading_on_a_clip_without_it() {
+    let clip = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let lut = tmp_dir("one-step-lut").join("swap.cube");
+    std::fs::write(&lut, filmcraft_color::Lut::from_cube(filmcraft_color::Lut3d::from_fn(5, |c| [c[2], c[1], c[0]])).to_cube()).unwrap();
+    one_step("Input LUT", "lumetri.setInputLut", |s| json!({"clip": clip(s), "path": lut.to_string_lossy()}));
+    one_step("Creative Look", "lumetri.setLook", |s| json!({"clip": clip(s), "path": lut.to_string_lossy()}));
+    one_step("Color Grading Section", "lumetri.setSection", |s| json!({"clip": clip(s), "section": "creative", "on": false}));
+    one_step("Apply Match", "lumetri.applyMatch", |s| json!({"clip": clip(s), "referenceFrame": 300}));
+    // it has no reference frame
+    fails_whole("lumetri.applyMatch", |s| json!({"clip": clip(s)}));
+}

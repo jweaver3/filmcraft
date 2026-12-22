@@ -93,28 +93,6 @@ fn import_lut_set_input_and_look_then_undo() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// The commands add Color Grading to a clip without it, and import the LUT file: still one step.
-#[test]
-fn a_first_color_grading_choice_is_one_undo_step() {
-    let path = tmp("one-step.cube");
-    std::fs::write(&path, Lut::from_cube(Lut3d::from_fn(5, |c| [c[2], c[1], c[0]])).to_cube()).unwrap();
-    for (cmd, params) in [
-        ("lumetri.setInputLut", json!({"path": path})),
-        ("lumetri.setLook", json!({"path": path})),
-        ("lumetri.setSection", json!({"section": "creative", "on": false})),
-        ("lumetri.applyMatch", json!({"referenceFrame": 300})),
-    ] {
-        let mut s = demo();
-        pick_clip(&mut s);
-        let before = s.project.clone();
-        s.execute(cmd, params).unwrap();
-        assert_ne!(s.project, before, "{cmd} changes the clip");
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(s.project, before, "{cmd}: one Undo takes all of it back");
-    }
-    let _ = std::fs::remove_file(&path);
-}
-
 #[test]
 fn export_builtin_and_library_luts() {
     let mut s = demo();
