@@ -168,6 +168,16 @@ impl Source {
 // FilmCraft → composition
 // ---------------------------------------------------------------------------------------------
 
+/// The most channels of one file that are listed when a clip plays one of them.
+const MAX_LISTED_CHANNELS: u32 = 64;
+
+/// Channel `one` of interleaved PCM.
+fn one_channel(pcm: &[u8], one: u32, channels: u32, bits: u16) -> Vec<u8> {
+    let sample = usize::from(bits.div_ceil(8)).max(1);
+    let at = one as usize * sample;
+    pcm.chunks_exact(sample * channels.max(1) as usize).filter_map(|frame| frame.get(at..at + sample)).flatten().copied().collect()
+}
+
 /// How a transition sits on a clip.
 #[derive(Clone, Copy, Debug)]
 enum Side {
@@ -416,14 +426,18 @@ impl Exporter<'_> {
             }
         };
         let ckind = if kind == TrackKind::Video { CKind::Picture } else { CKind::Sound };
-        // the source channel this slot plays when broken out to mono
-        let channel = sub.map(|s| c.source_channels.get(s as usize).map(|&x| x as u32).unwrap_or(s));
         let clip_key = EssenceKey::Clip(c.id);
         let media_key = EssenceKey::media(item, c.audio_stream);
-        let ess = (ckind == CKind::Sound)
-            .then(|| self.media.essence_for(clip_key, channel).or_else(|| self.media.essence_for(media_key, channel)))
-            .flatten()
-            .cloned();
+        let file_channels = m.info.audio_streams.get(c.audio_stream).map_or(2, |a| a.channels.max(1));
+        let (channel, ess) = match (ckind, self.media.essence_for(clip_key, sub)) {
+            (CKind::Picture, _) => (None, None),
+            // the channels of a rendered clip are the track's: the clip's own choice is in them
+            (_, Some(rendered)) => (sub, Some(rendered.clone())),
+            _ => {
+                let channel = self.chosen_channel(c, sub, file_channels);
+                (channel, self.media.essence_for(media_key, channel).cloned())
+            }
+        };
         let key = match &ess {
             Some(e) if e.key == clip_key => format!("clip:{}", c.id.0),
             _ if ckind == CKind::Sound && c.audio_stream > 0 => format!("item:{}:stream:{}", item.0, c.audio_stream),
@@ -474,7 +488,7 @@ impl Exporter<'_> {
             nested: None,
         };
         if ckind == CKind::Sound {
-            s.file_channels = audio.map_or(2, |a| a.channels.max(1));
+            s.file_channels = file_channels;
             s.channel = channel;
             if let Some(e) = ess {
                 s.sample_rate = e.sample_rate.max(1);
@@ -489,7 +503,14 @@ impl Exporter<'_> {
                 match e.data {
                     EssenceData::Embedded(d) => {
                         s.path = None;
-                        s.embedded = Some(d);
+                        s.embedded = Some(match s.channel.take() {
+                            Some(one) => {
+                                let d = one_channel(&d, one, s.file_channels, s.bits);
+                                s.file_channels = 1;
+                                d
+                            }
+                            None => d,
+                        });
                     }
                     EssenceData::File { path } => s.path = Some(path),
                 }
@@ -499,10 +520,41 @@ impl Exporter<'_> {
             }
         }
         s.channels = if s.channel.is_some() { 1 } else { s.file_channels };
+        // A reader tells one channel of a file from the whole file by the file having a slot for
+        // more than one: list them all.
+        if let Some(one) = s.channel {
+            let (key, kind, stream, _) = &memo_key;
+            for other in (0..s.file_channels.min(MAX_LISTED_CHANNELS)).chain([one]) {
+                self.memo.entry((key.clone(), *kind, *stream, Some(other))).or_insert_with(|| {
+                    self.doc.sources.push(Source { channel: Some(other), ..s.clone() });
+                    self.doc.sources.len() - 1
+                });
+            }
+            return self.memo.get(&memo_key).copied();
+        }
         let i = self.doc.sources.len();
         self.doc.sources.push(s);
         self.memo.insert(memo_key, i);
         Some(i)
+    }
+
+    /// The one channel of the file that `c` plays on `side` of a broken-out track, or on a whole
+    /// track. `None`: all of them.
+    fn chosen_channel(&mut self, c: &TrackItem, side: Option<u32>, file_channels: u32) -> Option<u32> {
+        let last = file_channels.saturating_sub(1);
+        match (side, c.source_channels.as_slice()) {
+            // one channel plays on both sides
+            (None, [one]) => (file_channels > 1).then_some(u32::from(*one).min(last)),
+            (Some(0 | 1), [one]) => Some(u32::from(*one).min(last)),
+            (Some(0 | 1), []) if last == 0 => Some(0),
+            (Some(side), chosen) => Some(chosen.get(side as usize).map_or(side, |&x| u32::from(x))),
+            (None, []) => None,
+            (None, [0, 1]) if file_channels == 2 => None,
+            (None, _) => {
+                self.report.warn("a clip that plays several chosen channels of its file is exported with all of them");
+                None
+            }
+        }
     }
 
     fn gain_of(&mut self, c: &TrackItem, source: &Source) -> Option<Gain> {
@@ -869,7 +921,7 @@ fn build_track(b: &mut Builder, track: &mut Track, kind: TrackKind, t: &CTrack, 
                 let mut ti = b.clip(item, kind, if c.name.is_empty() { &sources[c.source].name } else { &c.name }, pos, c.len, c.start);
                 if kind == TrackKind::Audio {
                     let src = &sources[c.source];
-                    if t.channels == 1 && src.nested.is_none() {
+                    if (t.channels == 1 || src.channel.is_some()) && src.nested.is_none() {
                         ti.source_channels = vec![src.channel.unwrap_or(0) as u16];
                     }
                     if let Some(g) = &c.gain {

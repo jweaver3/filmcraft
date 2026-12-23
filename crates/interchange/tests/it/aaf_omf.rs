@@ -193,6 +193,99 @@ fn pcm_ramp(frames: usize, channels: usize, seed: i32) -> Vec<u8> {
     v
 }
 
+/// A clip that plays one channel of its file (Audio Channels, Breakout to Mono) plays that channel
+/// in the document too, beside a clip that plays the whole file, with the sound linked or embedded.
+#[test]
+fn a_clip_playing_one_channel_of_its_file_keeps_it() {
+    let rate = FrameRate::FPS_25;
+    let mut p = Project::new("p");
+    let m = media(&mut p, "/media/two.wav", false, true, rate);
+    let s = sequence(&mut p, "Edit 1", rate, false);
+    for (track, start, chosen) in [(0, 0, vec![1]), (0, 20, vec![]), (1, 0, vec![0])] {
+        let id = clip(&mut p, s, TrackKind::Audio, track, m, start..start + 20, 0);
+        p.sequence_mut(s).unwrap().find_item_mut(id).unwrap().1.source_channels = chosen;
+    }
+    let need = audio_needs(&p, s, &NeedOptions::default()).remove(0);
+    let frames = need.end.to_units_floor(48_000) as usize;
+    let pcm = pcm_ramp(frames, 2, 0);
+    let embedded = AudioEssence {
+        key: need.key,
+        channel: None,
+        start: Tick::ZERO,
+        frames: frames as u64,
+        sample_rate: 48_000,
+        bits: 16,
+        channels: 2,
+        data: EssenceData::Embedded(pcm.clone()),
+        effects_rendered: false,
+    };
+    // the bytes each clip plays: of the linked file its channels, of extracted sound its samples
+    let one = |ch: usize| pcm.as_chunks::<4>().0.iter().flat_map(|f| f[ch * 2..ch * 2 + 2].to_vec()).collect::<Vec<u8>>();
+    let check = |what: &str, imp: &Imported, files: &[filmcraft_interchange::ExtractedMedia]| {
+        let q = imp.project.sequence(only_seq(imp)).unwrap();
+        for (track, clip, chosen) in [(0, 0, Some(1usize)), (0, 1, None), (1, 0, Some(0))] {
+            let c = &q.audio_tracks[track].items[clip];
+            match files.iter().find(|f| f.item == c.item) {
+                None => assert_eq!(c.source_channels, chosen.map(|x| x as u16).into_iter().collect::<Vec<_>>(), "{what}: track {track} clip {clip}"),
+                Some(f) => {
+                    let (got, channels, ..) = filmcraft_interchange::wav::parse_wav(&f.wav).unwrap();
+                    assert_eq!(channels, if chosen.is_some() { 1 } else { 2 }, "{what}: track {track} clip {clip}");
+                    assert!(got == chosen.map_or_else(|| pcm.clone(), one), "{what}: track {track} clip {clip} has another sound");
+                }
+            }
+        }
+    };
+    for (what, essence) in [("linked", vec![]), ("embedded", vec![embedded])] {
+        let media = MediaOptions { essence, ..Default::default() };
+        let (imp, files, _) = aaf_rt(&p, s, &AafOptions { media: media.clone(), ..Default::default() });
+        assert_eq!(files.is_empty(), what == "linked");
+        check(&format!("AAF {what}"), &imp, &files);
+        let (bytes, report) = omf::export(&p, s, &OmfOptions { media, ..Default::default() }).unwrap();
+        // OMF has no way to name one channel of a file outside the document: the report says so
+        assert_eq!(report.warnings().any(|w| w.message.contains("one channel")), what == "linked", "{report}");
+        if what == "embedded" {
+            let (imp, files, _) = omf::import(&bytes, &ImportOptions::default()).unwrap();
+            check("OMF embedded", &imp, &files);
+        }
+    }
+}
+
+/// Broken out to mono, one chosen channel (or a mono file) is on both sides, as the clip plays it.
+#[test]
+fn one_channel_is_on_both_sides_when_broken_out() {
+    let rate = FrameRate::FPS_25;
+    for (channels, chosen, plays) in [(1u32, vec![], 0u32), (2, vec![1u16], 1)] {
+        let mut p = Project::new("p");
+        let m = media(&mut p, "/media/one.wav", false, true, rate);
+        p.item_mut(m).unwrap().as_media_mut().unwrap().info.audio_streams[0].channels = channels;
+        let s = sequence(&mut p, "Edit 1", rate, false);
+        let id = clip(&mut p, s, TrackKind::Audio, 0, m, 0..20, 0);
+        p.sequence_mut(s).unwrap().find_item_mut(id).unwrap().1.source_channels = chosen;
+        let sound = |c: u32| pcm_ramp(38_400, 1, c as i32 * 500);
+        let essence = (0..channels)
+            .map(|c| AudioEssence {
+                key: EssenceKey::Media(m),
+                channel: Some(c),
+                start: Tick::ZERO,
+                frames: 38_400,
+                sample_rate: 48_000,
+                bits: 16,
+                channels: 1,
+                data: EssenceData::Embedded(sound(c)),
+                effects_rendered: false,
+            })
+            .collect();
+        let opts = AafOptions { media: MediaOptions { breakout_to_mono: true, essence, ..Default::default() }, ..Default::default() };
+        let (imp, files, _) = aaf_rt(&p, s, &opts);
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        for side in 0..2 {
+            let c = &q.audio_tracks[side].items[0];
+            let file = files.iter().find(|f| f.item == c.item).unwrap_or_else(|| panic!("{channels} channels: side {side} has no embedded sound"));
+            assert!(filmcraft_interchange::wav::parse_wav(&file.wav).unwrap().0 == sound(plays), "{channels} channels: side {side} has another sound");
+        }
+    }
+}
+
 #[test]
 fn aaf_embedded_trimmed_audio() {
     let (p, s) = sample(FrameRate::FPS_25, false);
