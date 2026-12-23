@@ -323,7 +323,7 @@ fn tracking_follows_the_shown_frames_of_a_reversed_clip() {
     let inv10 = truth(10.0).inverse().unwrap();
     let obj: Vec<filmcraft_geom::Vec2> = shape(&s, rate.tick_of(37)).vertices.iter().map(|v| inv10.apply(v.p)).collect();
     s.execute("masks.track", json!({"direction": "forward", "frames": 12, "wait": true})).unwrap();
-    s.execute("masks.track", json!({"direction": "backward", "frames": 8, "wait": true})).unwrap();
+    s.execute("masks.track", json!({"direction": "backward", "frames": 12, "wait": true})).unwrap();
     let mut worst = 0.0f64;
     for at in 25i64..=45 {
         let t = rate.tick_of(at);
